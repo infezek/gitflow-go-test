@@ -1,0 +1,116 @@
+# End-to-end checks of a github-pipeline setup, run ON GitHub (copy to .github/workflows/).
+#   gh workflow run e2e-pipeline.yml -f version=1.2.0 -f previous=1.1.0
+#
+# 1. ssh-compose: starts a real sshd on the runner, deploys the published image through
+#    deploy/deploy.sh (SSH + docker compose), checks /health, /version, idempotency and rollback.
+# 2. tag-immutability: with GITHUB_TOKEN (no admin bypass) tries to move and delete a release
+#    tag; both must be rejected by the "release-tags-immutable" ruleset.
+name: e2e-pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published image tag to deploy (also expected at /version)
+        required: true
+      previous:
+        description: Older published tag used for the rollback check
+        required: true
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  ssh-compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DEPLOY_TARGET: ssh-compose
+      DEPLOY_ENV: e2e
+      SSH_HOST: localhost
+      SSH_USER: runner
+      DEPLOY_URL: http://localhost:8080
+      HEALTHCHECK_RETRIES: "20"
+      HEALTHCHECK_INTERVAL: "2"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Start an SSH "server" on the runner
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq openssh-server >/dev/null
+          sudo mkdir -p /run/sshd && sudo /usr/sbin/sshd
+          chmod go-w "$HOME"
+          ssh-keygen -t ed25519 -N '' -q -f "$RUNNER_TEMP/deploy_key"
+          install -m 700 -d ~/.ssh
+          cat "$RUNNER_TEMP/deploy_key.pub" >> ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          mkdir -p "$RUNNER_TEMP/app"
+          # shellcheck disable=SC2016  # ${IMAGE} is interpolated by docker compose, not bash
+          printf '%s\n' 'services:' '  app:' '    image: ${IMAGE}' '    ports: ["8080:8080"]' \
+            '    restart: unless-stopped' > "$RUNNER_TEMP/app/docker-compose.yml"
+          {
+            echo "SSH_PRIVATE_KEY<<KEY_EOF"; cat "$RUNNER_TEMP/deploy_key"; echo "KEY_EOF"
+            echo "SSH_KNOWN_HOSTS<<KH_EOF"; ssh-keyscan -q localhost; echo "KH_EOF"
+            echo "IMAGE_REPO=ghcr.io/${GITHUB_REPOSITORY,,}"
+            echo "APP_DIR=$RUNNER_TEMP/app"
+          } >> "$GITHUB_ENV"
+
+      - name: Deploy version through deploy.sh (ssh-compose)
+        env:
+          VERSION: ${{ inputs.version }}
+        run: DEPLOY_IMAGE="$IMAGE_REPO:$VERSION" DEPLOY_VERSION="$VERSION" ./deploy/deploy.sh
+
+      - name: Verify running app
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          test "$(curl -fsS localhost:8080/health)" = ok
+          got=$(curl -fsS localhost:8080/version); echo "version=$got"; test "$got" = "$VERSION"
+          docker ps --format '{{.Image}} {{.Status}}'
+
+      - name: Redeploy same version (idempotent)
+        env:
+          VERSION: ${{ inputs.version }}
+        run: DEPLOY_IMAGE="$IMAGE_REPO:$VERSION" DEPLOY_VERSION="$VERSION" ./deploy/deploy.sh
+
+      - name: Roll back to previous version
+        env:
+          VERSION: ${{ inputs.previous }}
+        run: |
+          DEPLOY_IMAGE="$IMAGE_REPO:$VERSION" DEPLOY_VERSION="$VERSION" ./deploy/deploy.sh
+          got=$(curl -fsS localhost:8080/version); echo "version=$got"; test "$got" = "$VERSION"
+
+  tag-immutability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Moving and deleting a release tag must be rejected
+        env:
+          TAG: ${{ inputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          original=$(git rev-parse "$TAG^{commit}")
+          git tag -f -a "$TAG" -m "moved by e2e" "$(git rev-list --max-parents=0 HEAD | head -n1)"
+          if git push --force origin "refs/tags/$TAG" 2> move.err; then
+            echo "::error::Tag $TAG foi MOVIDA pelo GITHUB_TOKEN (era $original)"; exit 1
+          fi
+          cat move.err
+          if git push origin ":refs/tags/$TAG" 2> del.err; then
+            echo "::error::Tag $TAG foi APAGADA pelo GITHUB_TOKEN"; exit 1
+          fi
+          cat del.err
+          git fetch -q --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          test "$(git rev-parse "$TAG^{commit}")" = "$original"
+          echo "Tag $TAG imutável para o GITHUB_TOKEN ✔"
