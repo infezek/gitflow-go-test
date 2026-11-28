@@ -85,6 +85,10 @@ jobs:
                --title "chore: merge $HEAD_REF back into $target" \
                --body "Back-merge automático do Git Flow. Faça merge com **merge commit**."; then
             echo "PR de volta $HEAD_REF → $target aberto." >> "$GITHUB_STEP_SUMMARY"
+            # A PR opened with GITHUB_TOKEN does not trigger pull_request workflows: run CI on the
+            # head branch so the required checks (test, docker-build) exist on its commit.
+            gh workflow run ci.yml --ref "$HEAD_REF" \
+              && echo "CI disparado em \`$HEAD_REF\` para os checks obrigatórios." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::warning::Não foi possível abrir o PR $HEAD_REF → $target. Habilite 'Allow GitHub Actions to create pull requests' (Settings → Actions) ou rode gitflow.sh finish."
           fi
