@@ -3,10 +3,12 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // Greeting returns the greeting for a name.
 func Greeting(name string) string {
+	name = strings.TrimSpace(name)
 	if name == "" {
 		name = "mundo"
 	}
