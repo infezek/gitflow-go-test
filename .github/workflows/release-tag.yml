@@ -6,6 +6,12 @@
 #      a workflow_dispatch does),
 #   3. opens the back-merge PR into develop (or into the open release/*, for a hotfix).
 # Keep the branch alive until the back-merge is merged (do not enable "delete branch on merge").
+#
+# CI on the back-merge PR: a PR opened with GITHUB_TOKEN does NOT trigger pull_request workflows
+# (and checks from workflow_dispatch runs do not count on PRs). Two ways out:
+#   - secret GITFLOW_PR_TOKEN (fine-grained PAT or GitHub App token with pull-requests:write and
+#     contents:read): the PR is opened with it and CI runs normally;
+#   - without it, `gitflow.sh finish` closes and reopens the PR with your user, which runs CI.
 name: release-tag
 
 on:
@@ -70,7 +76,8 @@ jobs:
 
       - name: Open back-merge PR
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.GITFLOW_PR_TOKEN || github.token }}
+          HAS_PR_TOKEN: ${{ secrets.GITFLOW_PR_TOKEN != '' }}
           HEAD_REF: ${{ github.head_ref }}
         run: |
           target=develop
@@ -85,10 +92,9 @@ jobs:
                --title "chore: merge $HEAD_REF back into $target" \
                --body "Back-merge automático do Git Flow. Faça merge com **merge commit**."; then
             echo "PR de volta $HEAD_REF → $target aberto." >> "$GITHUB_STEP_SUMMARY"
-            # A PR opened with GITHUB_TOKEN does not trigger pull_request workflows: run CI on the
-            # head branch so the required checks (test, docker-build) exist on its commit.
-            gh workflow run ci.yml --ref "$HEAD_REF" \
-              && echo "CI disparado em \`$HEAD_REF\` para os checks obrigatórios." >> "$GITHUB_STEP_SUMMARY"
+            if [ "$HAS_PR_TOKEN" != true ]; then
+              echo "::notice::PR aberto com GITHUB_TOKEN: o CI não roda sozinho. Rode 'gitflow.sh finish ${HEAD_REF%%/*} ${HEAD_REF#*/}' (reabre o PR e dispara os checks) ou configure o secret GITFLOW_PR_TOKEN."
+            fi
           else
             echo "::warning::Não foi possível abrir o PR $HEAD_REF → $target. Habilite 'Allow GitHub Actions to create pull requests' (Settings → Actions) ou rode gitflow.sh finish."
           fi
