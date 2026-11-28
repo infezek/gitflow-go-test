@@ -8,6 +8,7 @@
 #   DEPLOY_TARGET    which recipe below to run (GitHub environment variable). Default: dry-run
 #   DEPLOY_URL       public URL of the environment (optional, enables health check + link)
 #   HEALTHCHECK_PATH path checked after deploy (default /health)
+#   HEALTHCHECK_RETRIES / HEALTHCHECK_INTERVAL  attempts (default 30) and seconds between them (5)
 #
 # Rules: idempotent (re-running the same version is safe), fail loudly (non-zero exit),
 # never print secrets. Write "url=..." to $GITHUB_OUTPUT so the deployment shows a link.
@@ -43,14 +44,16 @@ case "$TARGET" in
 
   webhook)
     # Platforms with deploy hooks (Render, Railway, Coolify, Portainer, a custom API...).
-    # secrets: DEPLOY_WEBHOOK_URL, DEPLOY_TOKEN (optional)
+    # secrets: DEPLOY_WEBHOOK_URL, DEPLOY_TOKEN (optional, sent as Bearer).
+    # Body follows GitHub's repository_dispatch shape, so the URL can also be
+    # https://api.github.com/repos/<owner>/<infra-repo>/dispatches (token: fine-grained PAT).
     need DEPLOY_WEBHOOK_URL
     auth=()
     [ -n "${DEPLOY_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $DEPLOY_TOKEN")
     curl -fsS --retry 3 -X POST "$DEPLOY_WEBHOOK_URL" \
       -H "Content-Type: application/json" \
-      "${auth[@]}" \
-      -d "{\"environment\":\"$DEPLOY_ENV\",\"image\":\"$DEPLOY_IMAGE\",\"version\":\"$DEPLOY_VERSION\"}" >/dev/null
+      ${auth[@]+"${auth[@]}"} \
+      -d "{\"event_type\":\"deploy\",\"client_payload\":{\"environment\":\"$DEPLOY_ENV\",\"image\":\"$DEPLOY_IMAGE\",\"version\":\"$DEPLOY_VERSION\"}}" >/dev/null
     ;;
 
   *)
@@ -63,10 +66,11 @@ esac
 if [ -n "${DEPLOY_URL:-}" ] && [ "$TARGET" != dry-run ]; then
   url="${DEPLOY_URL%/}${HEALTHCHECK_PATH:-/health}"
   log "Health check: $url"
-  for i in $(seq 1 30); do
-    if curl -fsS -o /dev/null "$url"; then log "Saudável."; break; fi
-    [ "$i" -eq 30 ] && { echo "::error::Health check falhou após 30 tentativas. Rode o workflow rollback."; exit 1; }
-    sleep 5
+  retries="${HEALTHCHECK_RETRIES:-30}"; interval="${HEALTHCHECK_INTERVAL:-5}"
+  for i in $(seq 1 "$retries"); do
+    if curl -fsS -o /dev/null --max-time 10 "$url"; then log "Saudável (tentativa $i)."; break; fi
+    [ "$i" -eq "$retries" ] && { echo "::error::Health check falhou após $retries tentativas. Rode: pipeline.sh rollback $DEPLOY_ENV <versão anterior>"; exit 1; }
+    sleep "$interval"
   done
 fi
 
