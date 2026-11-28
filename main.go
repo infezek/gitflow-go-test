@@ -9,6 +9,9 @@ import (
 // Greeting returns the greeting for a name.
 func Greeting(name string) string {
 	name = strings.TrimSpace(name)
+	if r := []rune(name); len(r) > 50 {
+		name = string(r[:50])
+	}
 	if name == "" {
 		name = "mundo"
 	}
