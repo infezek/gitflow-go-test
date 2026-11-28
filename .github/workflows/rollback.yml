@@ -61,6 +61,8 @@ jobs:
           DEPLOY_TARGET: ${{ vars.DEPLOY_TARGET }}
           DEPLOY_URL: ${{ vars.DEPLOY_URL }}
           HEALTHCHECK_PATH: ${{ vars.HEALTHCHECK_PATH }}
+          HEALTHCHECK_RETRIES: ${{ vars.HEALTHCHECK_RETRIES }}
+          HEALTHCHECK_INTERVAL: ${{ vars.HEALTHCHECK_INTERVAL }}
           SSH_HOST: ${{ vars.SSH_HOST }}
           SSH_USER: ${{ vars.SSH_USER }}
           APP_DIR: ${{ vars.APP_DIR }}
